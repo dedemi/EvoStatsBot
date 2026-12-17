@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements.txt
+!api.py
+!backup_job.py
+!config.py
+!database.py
+!main.py
+!metrics.py
+!utils.py
+!cogs/
+!cogs/*.py

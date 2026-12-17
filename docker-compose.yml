@@ -1,0 +1,107 @@
+x-runtime: &runtime
+  restart: unless-stopped
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-database-client: &database-client
+  PGHOST: db
+  PGDATABASE: ${EVOSTATS_DATABASE:-botdb}
+  PGUSER: botuser
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+services:
+  db:
+    <<: *runtime
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: botuser
+      POSTGRES_DB: ${EVOSTATS_DATABASE:-botdb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U botuser -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    stop_grace_period: 30s
+
+  bot:
+    <<: *runtime
+    build:
+      context: .
+      target: bot
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *database-client
+      DISCORD_TOKEN: ${DISCORD_TOKEN:?Set DISCORD_TOKEN in .env}
+      DISCORD_OWNER_ID: ${DISCORD_OWNER_ID:-}
+      DISCORD_SUPPORT_CHANNEL_ID: ${DISCORD_SUPPORT_CHANNEL_ID:-}
+      DISCORD_SUPPORT_ROLE_ID: ${DISCORD_SUPPORT_ROLE_ID:-}
+      DISCORD_LOG_CHANNEL_ID: ${DISCORD_LOG_CHANNEL_ID:-}
+      DISCORD_COOLDOWN_EXEMPT_USER_IDS: ${DISCORD_COOLDOWN_EXEMPT_USER_IDS:-}
+      GRAFANA_ACTIVITY_PASSWORD: ${GRAFANA_ACTIVITY_PASSWORD:?Set GRAFANA_ACTIVITY_PASSWORD in .env}
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  backup:
+    <<: *runtime
+    build:
+      context: .
+      target: backup
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *database-client
+      RESTIC_REPOSITORY: /backups/repository
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:?Set RESTIC_PASSWORD in .env}
+      XDG_CACHE_HOME: /tmp
+    volumes:
+      - type: bind
+        source: ${BACKUP_DIR:-/srv/evostats/backups}
+        target: /backups
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    stop_grace_period: 2m
+
+  prometheus:
+    <<: *runtime
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    <<: *runtime
+    image: grafana/grafana:13.4.0
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      EVOSTATS_DATABASE: ${EVOSTATS_DATABASE:-botdb}
+      GRAFANA_ACTIVITY_PASSWORD: ${GRAFANA_ACTIVITY_PASSWORD:?Set GRAFANA_ACTIVITY_PASSWORD in .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  pg_data:
+  prometheus_data:
+  grafana_data:
